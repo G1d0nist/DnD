@@ -1144,6 +1144,14 @@ function computeVision() {
             vis.add(k);
           }
         }
+      // Вплотную (5 фт) видно всегда, хотя бы тускло — даже в полной темноте без света и тёмного зрения: себя и клетки рядом
+      // (стены рядом — тоже, чтобы было видно, во что упираешься). Дальше — только свет и тёмное зрение
+      for (let x = t.x - 1; x <= t.x + s; x++) for (let y = t.y - 1; y <= t.y + s; y++) {
+        if (x < 0 || y < 0 || x >= W() || y >= H()) continue;
+        const k = `${x}_${y}`;
+        if (vis.has(k) || WALL.dark.has(k) || (!lineClear(ox, oy, x + 0.5, y + 0.5, true) && (game.map || {})[k] !== 'wall')) continue; // магическая тьма — не видно и вплотную
+        vis.add(k); fogDark.add(k);
+      }
       // Освещённое источником место видно на любом расстоянии, если до него ничто не заслоняет взгляд
       // (комната с факелами в конце коридора, костёр в ночи); дальность обзора ограничивает только темноту
       if (L.lit) L.lit.forEach((lvl, k) => {
@@ -9580,7 +9588,7 @@ function g3State() {
   const map = game.map || {}, lblock = [...Object.keys(map).filter((k) => (TERRAIN[map[k]] || {}).opaque), ...Object.keys(game.doors || {}).filter(doorShut),
     ...[...WALL.opaque].filter((k) => !WALL.fire.has(k)), ...WALL.dark];
   const hour = (game.meta || {}).timeLight ? gameHour() % 24 : null, weather = sky ? (game.meta || {}).weather || '' : '';
-  return { sky, hour, weather, season: sky ? (game.meta || {}).season || '' : '', rocky, rooms: gen.rooms || [], tpl: gen.tpl || '', v: gen.v || '', flights: gen.flights || [], props: gen.props || {}, decor: gen.decor || {}, w: W(), h: H(), bg: !!bgImg, ground: (game.meta || {}).ground || '', map: bgImg ? {} : game.map || {}, doors: game.doors || {}, chests: Object.values(game.chests || {}).map((C) => ({ x: C.x, y: C.y, o: !!C.o, l: +C.lock && !C.lk ? 1 : 0 })), drops: Object.values(game.drops || {}).map((D) => ({ x: D.x, y: D.y })), lights: lights.map((L) => (cellShade(`${Math.floor(L.x)}_${Math.floor(L.y)}`) >= 0 ? L : { ...L, hid: 1 })), lblock, amb, shade: cellShade };
+  return { dm: isDM() && !fogPreview, sky, hour, weather, season: sky ? (game.meta || {}).season || '' : '', rocky, rooms: gen.rooms || [], tpl: gen.tpl || '', v: gen.v || '', flights: gen.flights || [], props: gen.props || {}, decor: gen.decor || {}, w: W(), h: H(), bg: !!bgImg, ground: (game.meta || {}).ground || '', map: bgImg ? {} : game.map || {}, doors: game.doors || {}, chests: Object.values(game.chests || {}).map((C) => ({ x: C.x, y: C.y, o: !!C.o, l: +C.lock && !C.lk ? 1 : 0 })), drops: Object.values(game.drops || {}).map((D) => ({ x: D.x, y: D.y })), lights: lights.map((L) => (cellShade(`${Math.floor(L.x)}_${Math.floor(L.y)}`) >= 0 ? L : { ...L, hid: 1 })), lblock, amb, shade: cellShade };
 }
 // Области, которые держатся на поле, и стены заклинаний — для частиц и объёмных стен; только видимые клетки
 // Нити концентрации: от заклинателя к его зоне (центр клеток) или к цели эффекта

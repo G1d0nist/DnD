@@ -88,9 +88,11 @@ export function create(wrap, api) {
         vec3 vN = normalize(mat3(uSeeCam) * normal);
         vec2 vP = vW.xz + (abs(vN.y) < 0.6 ? normalize(vN.xz + 1e-5) * 0.45 : vec2(0.0));
         vec2 vv = texture2D(uVis, vP / uVisSize).rg;
-        // Неразведанное не рисуется вовсе (как раньше — его не было), а проявляется «решёткой»: при открытии плавно возникает
+        // Неразведанное не рисуется вовсе (как раньше — его не было), а проявляется «решёткой»: при открытии плавно возникает.
+        // Рисовать ли — по своей клетке целиком (без сглаживания с соседними), иначе на краю видимости «решётка» стоит всегда
+        float vg = texture2D(uVis, (floor(vP) + 0.5) / uVisSize).g;
         vec2 vq = mod(floor(gl_FragCoord.xy), 4.0);
-        if ((SEE_B[int(vq.x + vq.y * 4.0)] + 0.5) / 16.0 > vv.g) discard;
+        if ((SEE_B[int(vq.x + vq.y * 4.0)] + 0.5) / 16.0 > vg) discard;
         gl_FragColor.rgb *= vv.r;
       }
     }`;
@@ -110,10 +112,11 @@ export function create(wrap, api) {
       if (!sh.fragmentShader.includes('vViewPosition') || !sh.fragmentShader.includes('#include <clipping_planes_fragment>')) return;
       Object.assign(sh.uniforms, SEE);
       const out = sh.fragmentShader.includes('#include <opaque_fragment>') ? '#include <opaque_fragment>' : '#include <output_fragment>';
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${SEE_HEAD}`).replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${SEE_BODY}`)
+      // Стены, двери, крыши сквозными не делаем (иначе стена у персонажа «решётчатая» и сквозь неё видно свет) — только туман войны
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${SEE_HEAD}`).replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${m.userData.noSee ? '' : SEE_BODY}`)
         .replace(out, `${out}\n${VIS_BODY}`);
     };
-    m.customProgramCacheKey = () => `${k0}|see2`; // у разных материалов свои добавки в шейдер — не смешивать программы
+    m.customProgramCacheKey = () => `${k0}|see3${m.userData.noSee ? 'w' : ''}`; // у разных материалов свои добавки в шейдер — не смешивать программы
     m.onBeforeCompile._lm = prev._lm; // карта света уже подключена ниже по цепочке — не подключать второй раз
     m.needsUpdate = true;
   }
@@ -171,8 +174,15 @@ export function create(wrap, api) {
   let seeT = 0;
   function seePatch() {
     const skip = new Set([...toks.values()].map((T) => T.root));
-    const walk = (o) => { if (skip.has(o)) return; if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(seeMat); o.children.forEach(walk); };
-    scene.children.forEach(walk);
+    // Стены, крыши и двери (со своими материалами) — без прозрачности вблизи персонажа
+    [...wallMats, roofMat].forEach((m) => { m.userData.noSee = 1; });
+    const walk = (o, wall) => {
+      if (skip.has(o)) return;
+      wall = wall || o === doorBox;
+      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (wall && m && !m.userData.see) m.userData.noSee = 1; seeMat(m); });
+      o.children.forEach((c) => walk(c, wall));
+    };
+    scene.children.forEach((o) => walk(o, false));
     // Карта света — всем, и фигуркам тоже (их материалы иногда пересобираются — тогда подключаем заново)
     scene.traverse((o) => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(lmMat); });
   }
@@ -187,6 +197,9 @@ export function create(wrap, api) {
     if (i < 3 && fine) { L.castShadow = true; L.shadow.mapSize.set(512, 512); L.shadow.camera.near = 0.05; L.shadow.camera.far = 14; L.shadow.bias = -0.004; L.shadow.normalBias = 0.03; }
     scene.add(L); return L;
   });
+  // Свой персонаж в темноте: слабый холодный отсвет вокруг фигуры — её и пол вплотную видно хотя бы тускло (без теней, не источник
+  // света по правилам: другим он ничего не освещает). На ярком свету не нужен — гаснет
+  const selfL = new THREE.PointLight(0xc6c2dc, 0, 2.4, 1.6); scene.add(selfL);
 
   // ---------- Пол и слои ----------
   const unit = new THREE.PlaneGeometry(1, 1); unit.rotateX(-Math.PI / 2);
@@ -1943,6 +1956,8 @@ export function create(wrap, api) {
     const a = AMB[S.amb] || AMB.bright;
     hemi.intensity = a.hemi; sun.intensity = a.sun; sun.color.set(a.col); hemi.color.set(0xaab6d0);
     sky(S.sky ? S.hour : null, a); setWeather(S.weather || '');
+    // Мастеру видно всё: в темноте и сумерках общий свет поднят до различимого (свет ламп по-прежнему виден поверх)
+    if (S.dm && S.amb !== 'bright') { hemi.intensity = Math.max(hemi.intensity, 1.05); sun.intensity = Math.max(sun.intensity, 0.9); }
     SMOKE.dim = S.amb === 'bright' ? 1 : S.amb === 'dim' ? 0.75 : 0.5; // дым не светится в темноте
     if (planRev !== mapRev) { planRev = mapRev; classify(); }
     buildRocks(); buildFurn(); buildProps(); buildDoors(); buildLoot(); buildLamps();
@@ -2058,13 +2073,24 @@ export function create(wrap, api) {
     if (T.anim) { T.anim.mixer.stopAllAction(); T.anim = null; }
     T.mats = []; T.spin = false;
     const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; m.userData.own = true; g.add(m); T.mats.push(mat); return m; };
-    const r = 0.4 * s, cy = 0.3 * s + r, face = faceCanvas(t);
-    add(new THREE.CylinderGeometry(0.035 * s, 0.06 * s, 0.32 * s, 8), new THREE.MeshStandardMaterial({ color: 0x2a231c, roughness: 0.6, metalness: 0.5 }), 0, 0.15 * s, 0);
-    const coin = add(new THREE.CylinderGeometry(r, r, 0.06 * s, 40), new THREE.MeshStandardMaterial({ color: col, roughness: 0.4, metalness: 0.7 }), 0, cy, 0); coin.rotation.x = Math.PI / 2;
-    const fm = new THREE.MeshStandardMaterial({ map: face, roughness: 0.6, emissive: 0xffffff, emissiveMap: face, emissiveIntensity: 0.55 });
-    add(new THREE.CircleGeometry(r * 0.9, 40), fm, 0, cy, 0.031 * s + 0.002);
-    T.faceMat = fm; T.top = 0.3 * s + 2 * r;
-    g.rotation.order = 'YXZ'; g.rotation.x = -0.2;
+    if (!t.img && !t.ic && !t.look) {
+      // Существо без своей модели и без картинки — объёмная фигурка-заглушка: основание, тело, голова, в приглушённый цвет
+      // стороны (не плоский круг с буквами). Имя — в подписи над головой. Появится модель — заменит заглушку
+      const tone = new THREE.Color(0x6a625a).lerp(col, 0.55), mat = new THREE.MeshStandardMaterial({ color: tone, roughness: 0.75, metalness: 0.05, emissive: tone.clone().multiplyScalar(0.12), emissiveIntensity: 0.55 });
+      const dark = new THREE.MeshStandardMaterial({ color: tone.clone().multiplyScalar(0.55), roughness: 0.8 });
+      add(new THREE.CylinderGeometry(0.3 * s, 0.34 * s, 0.07 * s, 24), dark, 0, 0.035 * s, 0);
+      add(new THREE.CylinderGeometry(0.13 * s, 0.25 * s, 0.52 * s, 16), mat, 0, 0.33 * s, 0);
+      add(new THREE.SphereGeometry(0.16 * s, 18, 12), mat, 0, 0.7 * s, 0);
+      T.faceMat = mat; T.top = 0.86 * s;
+    } else {
+      const r = 0.4 * s, cy = 0.3 * s + r, face = faceCanvas(t);
+      add(new THREE.CylinderGeometry(0.035 * s, 0.06 * s, 0.32 * s, 8), new THREE.MeshStandardMaterial({ color: 0x2a231c, roughness: 0.6, metalness: 0.5 }), 0, 0.15 * s, 0);
+      const coin = add(new THREE.CylinderGeometry(r, r, 0.06 * s, 40), new THREE.MeshStandardMaterial({ color: col, roughness: 0.4, metalness: 0.7 }), 0, cy, 0); coin.rotation.x = Math.PI / 2;
+      const fm = new THREE.MeshStandardMaterial({ map: face, roughness: 0.6, emissive: 0xffffff, emissiveMap: face, emissiveIntensity: 0.55 });
+      add(new THREE.CircleGeometry(r * 0.9, 40), fm, 0, cy, 0.031 * s + 0.002);
+      T.faceMat = fm; T.top = 0.3 * s + 2 * r;
+      g.rotation.order = 'YXZ'; g.rotation.x = -0.2;
+    }
     T.body = g; T.fig.add(g);
     if (t.look) { buildPC(T, t, g); return; }
     const hit = MODELS.find(([re]) => re.test(t.name || ''));
@@ -2230,10 +2256,12 @@ export function create(wrap, api) {
   function seeAt(F) {
     SEE.uSeeOn.value = F ? 1 : 0;
     SEE.uSeeCam.value.copy(camera.matrixWorld); // нужно и видимости (туману войны) — каждый кадр, даже без своего персонажа
+    selfL.intensity = F && S && S.amb !== 'bright' && !S.dm ? (S.amb === 'dark' ? 1.4 : 0.8) : 0;
+    if (F) selfL.position.set(F.pos.x, 1.1 + (F.t.size || 1) * 0.3, F.pos.z);
     if (!F) return;
     const top = (F.top || 1) + BASE_H, s = F.t.size || 1;
     renderer.getDrawingBufferSize(sbuf);
-    const c = sv[0].set(F.pos.x, top * 0.55, F.pos.z), z = sv[1].copy(c).sub(camera.position).normalize().multiplyScalar(-0.45 * s).add(c).project(camera);
+    const c = sv[0].set(F.pos.x, top * 0.55, F.pos.z), z = sv[1].copy(c).sub(camera.position).normalize().multiplyScalar(0.35 * s).add(c).project(camera); // и то, что вокруг самой фигуры (крона над ней): граница — за её спиной
     const head = sv[2].set(F.pos.x, top + 0.15, F.pos.z).project(camera), feet = sv[3].set(F.pos.x, 0, F.pos.z).project(camera);
     c.project(camera);
     SEE.uSeeC.value.set((c.x * 0.5 + 0.5) * sbuf.x, (c.y * 0.5 + 0.5) * sbuf.y);
@@ -3120,7 +3148,9 @@ export function create(wrap, api) {
     const w = wrap.clientWidth, h = wrap.clientHeight; if (!w || !h) return;
     renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); kick();
     SPARK.mat.uniforms.scale.value = SMOKE.mat.uniforms.scale.value = canvas.height / (2 * tan);
-    if (composer) composer.setSize(canvas.width, canvas.height);
+    // Размер — в точках окна: композитор сам умножает его на плотность пикселей (иначе на экране с плотностью 2 кадр
+    // считался вчетверо большим, а круг «сквозь препятствия» съезжал от персонажа)
+    if (composer) composer.setSize(w, h);
   }
   const ro = window.ResizeObserver ? new ResizeObserver(resize) : null; if (ro) ro.observe(wrap);
   // Свечение (bloom): всё яркое — пламя факелов, заклинания, молнии, лава — даёт мягкий ореол, как в образце стиля.
